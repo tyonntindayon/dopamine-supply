@@ -60,6 +60,14 @@ h1{margin:8px 0 2px;color:#ffe29a;font-size:clamp(38px,9vw,64px);letter-spacing:
 .reel .symbol{position:relative;z-index:1}
 .reel.spinning .symbol{animation:blur .075s linear infinite}
 .reel.stop{animation:stop .28s ease-out}
+.reel.slowing{border-color:#fff;box-shadow:0 0 0 2px #fff,0 0 18px #67e8f9,0 0 30px #a855f7}
+.reel.slowing .symbol{animation:reelBrake .2s ease-out}
+@keyframes reelBrake{0%{transform:translateY(-22px);filter:blur(3px)}100%{transform:translateY(0);filter:blur(0)}}
+.machine.win-hit .reel{animation:winReelPulse .42s ease-in-out 3;border-color:#fff2a8;box-shadow:0 0 0 3px #fff,0 0 20px #ffe66d,0 0 36px #ff4fc8}
+.machine.win-hit .reel-frame{animation:winFramePulse .35s ease-in-out 4}
+.machine.win-hit .lights{animation-duration:.22s;filter:brightness(1.9)}
+@keyframes winReelPulse{0%,100%{filter:brightness(1);transform:scale(1)}50%{filter:brightness(1.9);transform:scale(1.035)}}
+@keyframes winFramePulse{0%{box-shadow:0 0 16px #c084fc}100%{box-shadow:0 0 28px #fff,0 0 50px #ff4fc8}}
 @keyframes blur{0%{transform:translateY(-24px);filter:blur(2px)}100%{transform:translateY(24px);filter:blur(2px)}}
 @keyframes stop{0%{transform:scale(1.08);filter:brightness(1.8)}100%{transform:scale(1);filter:brightness(1)}}
 .reel.hit-flash{animation:hitFlash .38s ease-out}
@@ -128,7 +136,7 @@ h1{margin:8px 0 2px;color:#ffe29a;font-size:clamp(38px,9vw,64px);letter-spacing:
       </div>
       <div class="payline">— ★ — WINNING LINE — ★ —</div>
     </div>
-    <div class="message" id="message" aria-live="polite">SPINして、好きなタイミングでSTOP！</div>
+    <div class="message" id="message" aria-live="polite">時間差で自動停止！STOPで好きなタイミングにも止められるよ。</div>
     <div class="controls"><button class="spin" id="spin">SPIN</button><div class="subcontrols"><button id="reset">RESET SCORE</button></div></div>
     <div class="rules">
       <h2>★ PAYOUT TABLE</h2>
@@ -140,7 +148,7 @@ h1{margin:8px 0 2px;color:#ffe29a;font-size:clamp(38px,9vw,64px);letter-spacing:
       </div>
       <p>ポイントを集めてハイスコアを目指そう。ゲーム内ポイントのみを使用するアーケードゲームです。現金・賭け金・換金機能はありません。</p>
     </div>
-    <div class="jackpot" id="jackpot"><div>JACKPOT!<small id="jackpotPoints">+1000 POINTS</small></div></div>
+    <div class="jackpot" id="jackpot" aria-live="polite"><div><span id="jackpotTitle">JACKPOT!</span><small id="jackpotPoints">+1000 POINTS</small></div></div>
   </main>
   <div class="footer">DOPAMINE SUPPLY © 2026 · A TGAMES ORIGINAL</div>
 </div>
@@ -154,7 +162,8 @@ const message=document.getElementById("message");
 const spinButton=document.getElementById("spin");
 const jackpot=document.getElementById("jackpot");
 let points=0,best=Number(localStorage.getItem("dopaSlotBest")||0),busy=false;
-let reelTimers=[null,null,null],stopped=[true,true,true],result=["7","BAR","7"];
+let reelTimers=[null,null,null],autoStopTimers=[null,null,null],stopped=[true,true,true],stopping=[false,false,false],result=["7","BAR","7"];
+let effectTimer=null;
 let fever=0,feverSpins=0,perfectStops=0,spinStartedAt=0,roundWasFever=false;
 const feverFill=document.getElementById("feverFill"),feverText=document.getElementById("feverText");
 const modeLabel=document.getElementById("modeLabel"),pachiPanel=document.getElementById("pachiPanel");
@@ -174,13 +183,32 @@ bestEl.textContent=best;
 function setSymbol(reel,value){reel.querySelector(".symbol").textContent=value}
 function randomSymbol(){return symbols[Math.floor(Math.random()*symbols.length)]}
 function update(){pointsEl.textContent=points.toLocaleString();bestEl.textContent=best.toLocaleString()}
+function showWinEffect(title,gain,isTriple){
+ const machine=document.querySelector(".machine");
+ clearTimeout(effectTimer);
+ machine.classList.remove("win-hit","triple-hit");
+ void machine.offsetWidth;
+ machine.classList.add("win-hit");
+ if(isTriple)machine.classList.add("triple-hit");
+ document.getElementById("jackpotTitle").textContent=title;
+ document.getElementById("jackpotPoints").textContent="+"+gain.toLocaleString()+" POINTS";
+ jackpot.classList.add("show");
+ const duration=isTriple?2300:gain>=500?1900:1500;
+ effectTimer=setTimeout(()=>{
+   jackpot.classList.remove("show");
+   machine.classList.remove("win-hit","triple-hit");
+   effectTimer=null;
+ },duration);
+}
 function payout(result){
  let gain=0,text="NO MATCH — TRY AGAIN!";
  const isTriple=result.every(x=>x===result[0]);
+ const isPair=result[0]===result[1]||result[1]===result[2]||result[0]===result[2];
  if(result.every(x=>x==="7")){gain=1000;text="★★★ JACKPOT! ★★★"}
  else if(result.every(x=>x==="BAR")){gain=500;text="BAR BAR BAR!"}
- else if(result.every(x=>x===result[0])){gain=300;text="PERFECT TRIPLE!"}
- else if(result[0]===result[1]||result[1]===result[2]||result[0]===result[2]){gain=50;text="NICE PAIR!"}
+ else if(isTriple){gain=300;text="PERFECT TRIPLE!"}
+ else if(isPair){gain=50;text="NICE PAIR!"}
+ const matched=gain>0;
  const perfectBonus=perfectStops*25;
  if(roundWasFever)gain*=2;
  gain+=perfectBonus;
@@ -190,59 +218,81 @@ function payout(result){
  update();updateFever();
  message.textContent=(gain?text+"  +"+gain+" POINTS":text)+(perfectBonus?"  · PERFECT +"+perfectBonus:"");
  message.classList.toggle("win",gain>0||perfectStops>0);
- if(gain>0||perfectStops>0)pachiFlash();
- const machine=document.querySelector(".machine");
- if(isTriple){
-   machine.classList.remove("triple-hit");void machine.offsetWidth;machine.classList.add("triple-hit");
-   document.getElementById("jackpotPoints").textContent=(result[0]==="7"?"777 JACKPOT":result[0]==="BAR"?"BAR BIG HIT":"TRIPLE HIT")+"  ·  +"+gain+" POINTS";
-   jackpot.classList.add("show");
-   setTimeout(()=>{jackpot.classList.remove("show");machine.classList.remove("triple-hit")},2300);
- } else if(gain>=500){document.getElementById("jackpotPoints").textContent="+"+gain+" POINTS";jackpot.classList.add("show");setTimeout(()=>jackpot.classList.remove("show"),1700)}
+ if(gain>0)pachiFlash();
+ if(gain>0){
+   const title=isTriple?(result[0]==="7"?"777 JACKPOT":result[0]==="BAR"?"BAR BIG HIT":"TRIPLE HIT"):matched?(isPair?"PAIR HIT!":"BIG WIN!"):"PERFECT STOP!";
+   showWinEffect(title,gain,isTriple);
+ }
 }
 function finishIfReady(){
  if(!stopped.every(Boolean))return;
- busy=false;spinButton.disabled=false;
+ busy=false;spinButton.disabled=false;spinButton.textContent="SPIN";
  payout(result);
  if(roundWasFever){feverSpins=Math.max(0,feverSpins-1);if(feverSpins===0)message.textContent+="  · FEVER END";}
  else if(fever>=100){fever=0;feverSpins=3;message.textContent="✦ FEVER MODE突入!! 3 SPINS ✦";pachiFlash()}
  updateFever();
 }
-function stopReel(i){
- if(!busy||stopped[i])return;
+function stopReel(i,automatic=false){
+ if(!busy||stopped[i]||stopping[i])return;
+ stopping[i]=true;
+ clearTimeout(autoStopTimers[i]);autoStopTimers[i]=null;
  clearInterval(reelTimers[i]);reelTimers[i]=null;
- stopped[i]=true;
  const phase=((performance.now()-spinStartedAt+i*210)%1000);
  const distance=Math.min(Math.abs(phase-500),1000-Math.abs(phase-500));
- const isPerfect=distance<105;
- if(isPerfect){perfectStops++;reels[i].classList.add("perfect");}
- else reels[i].classList.remove("perfect");
- reels[i].classList.remove("spinning");
- reels[i].classList.remove("stop");void reels[i].offsetWidth;reels[i].classList.add("stop");
- result[i]=reels[i].querySelector(".symbol").textContent;
+ const isPerfect=!automatic&&distance<105;
+ if(isPerfect)perfectStops++;
  stopButtons[i].disabled=true;
- stopButtons[i].textContent=isPerfect?"PERFECT!":"STOPPED";
- // Bright confirmation flash for each successful stop.
- reels[i].classList.add("hit-flash");
- setTimeout(()=>reels[i].classList.remove("hit-flash"),380);
- if(isPerfect){message.textContent="✦ PERFECT STOP! +25 BONUS ✦";pachiFlash()}
- else if(stopped.filter(x=>!x).length)message.textContent="GOOD! あと"+stopped.filter(x=>!x).length+"リール！";
- if(stopped.every(Boolean))finishIfReady();
+ stopButtons[i].textContent=automatic?"AUTO STOP":"STOPPING";
+ reels[i].classList.remove("spinning","stop","hit-flash","perfect");
+ reels[i].classList.add("slowing");
+ message.textContent=automatic?"リール "+(i+1)+" が自動停止中…":"リール "+(i+1)+" を減速中…";
+ const brakeDelays=[70,100,145,205,270];
+ let elapsed=0;
+ brakeDelays.forEach((delay,index)=>{
+   elapsed+=delay;
+   setTimeout(()=>{
+     if(index<brakeDelays.length-1){
+       setSymbol(reels[i],randomSymbol());
+       return;
+     }
+     const finalSymbol=randomSymbol();
+     setSymbol(reels[i],finalSymbol);
+     result[i]=finalSymbol;
+     reels[i].classList.remove("slowing");
+     if(isPerfect)reels[i].classList.add("perfect");
+     void reels[i].offsetWidth;
+     reels[i].classList.add("stop","hit-flash");
+     setTimeout(()=>reels[i].classList.remove("hit-flash"),380);
+     stopped[i]=true;stopping[i]=false;
+     stopButtons[i].textContent=isPerfect?"PERFECT!":automatic?"AUTO":"STOPPED";
+     const remaining=stopped.filter(x=>!x).length;
+     if(isPerfect){message.textContent="✦ PERFECT STOP! +25 BONUS ✦";pachiFlash()}
+     else if(remaining>0)message.textContent="GOOD! あと"+remaining+"リール！";
+     if(stopped.every(Boolean))finishIfReady();
+   },elapsed);
+ });
 }
 function spin(){
  if(busy)return;
  busy=true;spinButton.disabled=true;spinButton.textContent="SPINNING";
- spinStartedAt=performance.now();perfectStops=0;roundWasFever=feverSpins>0;
- message.classList.remove("win");message.textContent="3つのSTOPを押してリールを止めよう！";
+ if(effectTimer!==null){clearTimeout(effectTimer);effectTimer=null}
+ const machine=document.querySelector(".machine");
+ machine.classList.remove("win-hit","triple-hit");
  jackpot.classList.remove("show");
- stopped=[false,false,false];result=["","",""];
+ autoStopTimers.forEach(timer=>clearTimeout(timer));
+ autoStopTimers=[null,null,null];
+ spinStartedAt=performance.now();perfectStops=0;roundWasFever=feverSpins>0;
+ message.classList.remove("win");message.textContent="リールが順番に停止！STOPボタンで早めに止めてもOK。";
+ stopped=[false,false,false];stopping=[false,false,false];result=["","",""];
+ const speeds=[72,103,137],autoDelays=[1150,1700,2250];
  reels.forEach((reel,i)=>{
-   reel.classList.remove("stop","hit-flash");
+   reel.classList.remove("stop","hit-flash","slowing","perfect");
    reel.classList.add("spinning");
    stopButtons[i].disabled=false;
    stopButtons[i].textContent="STOP "+(i+1);
    setSymbol(reel,randomSymbol());
-   const speeds=[72,103,137];
    reelTimers[i]=setInterval(()=>setSymbol(reel,randomSymbol()),speeds[i]);
+   autoStopTimers[i]=setTimeout(()=>stopReel(i,true),autoDelays[i]);
  });
 }
 stopButtons.forEach((button,i)=>button.addEventListener("click",()=>stopReel(i)));
